@@ -591,6 +591,104 @@ task route_seg_matches(p_seg: TEXT, a_seg: TEXT) -> FLAG:
         return [a_seg] is not empty
     return [p_seg] is [a_seg]
 
+# Supported HTTP methods for exhaustive request validation.
+enum HttpMethod:
+    GET
+    POST
+    HEAD
+    PUT
+    DELETE
+    OPTIONS
+    OTHER
+
+# Parse an uppercase HTTP method string into an `HttpMethod` enum variant.
+# @param  raw  TEXT  HTTP method string (e.g. "GET", "POST").
+# @return HttpMethod Parsed method variant.
+# @pure
+task parse_http_method(raw: TEXT) -> HttpMethod:
+    upper_m: upper [raw]
+    m: trim [upper_m]
+    match [m]:
+        "GET" -> return HttpMethod.GET
+        "POST" -> return HttpMethod.POST
+        "HEAD" -> return HttpMethod.HEAD
+        "PUT" -> return HttpMethod.PUT
+        "DELETE" -> return HttpMethod.DELETE
+        "OPTIONS" -> return HttpMethod.OPTIONS
+        _ -> return HttpMethod.OTHER
+
+# Check whether an HTTP method is permitted by the application pipeline.
+# Uses exhaustive enum matching without a catch-all arm.
+# @param  m  HttpMethod  Parsed HTTP method.
+# @return FLAG `true` for supported methods.
+# @pure
+task method_is_allowed(m: HttpMethod) -> FLAG:
+    match [m]:
+        HttpMethod.GET -> return true
+        HttpMethod.POST -> return true
+        HttpMethod.HEAD -> return true
+        HttpMethod.PUT -> return false
+        HttpMethod.DELETE -> return false
+        HttpMethod.OPTIONS -> return true
+        HttpMethod.OTHER -> return false
+
+# Format an `HttpMethod` enum variant back into its canonical ASCII name.
+# @param  m  HttpMethod  Parsed HTTP method.
+# @return TEXT Uppercase method name.
+# @pure
+task method_name(m: HttpMethod) -> TEXT:
+    match [m]:
+        HttpMethod.GET -> return "GET"
+        HttpMethod.POST -> return "POST"
+        HttpMethod.HEAD -> return "HEAD"
+        HttpMethod.PUT -> return "PUT"
+        HttpMethod.DELETE -> return "DELETE"
+        HttpMethod.OPTIONS -> return "OPTIONS"
+        HttpMethod.OTHER -> return "OTHER"
+
+# Return the active HTTP method and normalized path (e.g. "GET /users") in one pass.
+# @return TEXT Route key formatted as "<METHOD> <path>".
+task parse_request_key() -> TEXT:
+    return call route()
+
+# Fast-path route matcher against a pre-parsed "<METHOD> <path>" key.
+# Checks exact string equality first before splitting dynamic `:id` segments.
+# @param  active_key  TEXT  Pre-parsed "<METHOD> <path>" key from `parse_request_key()`.
+# @param  pattern     TEXT  Route specification "<METHOD> <path_pattern>".
+# @return FLAG `true` when the key matches the static or dynamic route pattern.
+# @pure
+task route_matches_key(active_key: TEXT, pattern: TEXT) -> FLAG:
+    if [active_key] is [pattern]:
+        return true
+    if not ([pattern] contains ":"):
+        return false
+    p_parts: split [pattern] by " "
+    a_parts: split [active_key] by " "
+    get [p_parts][0] -> [p_method] or:
+        return false
+    get [p_parts][1] -> [p_path] or:
+        return false
+    get [a_parts][0] -> [a_method] or:
+        return false
+    get [a_parts][1] -> [a_path] or:
+        return false
+    if [p_method] is not [a_method]:
+        return false
+    p_segs: split [p_path] by "/"
+    a_segs: split [a_path] by "/"
+    calc count of [p_segs] -> [p_len]
+    calc count of [a_segs] -> [a_len]
+    if [p_len] != [a_len]:
+        return false
+    mut idx: 0
+    each p_seg in [p_segs]:
+        get [a_segs][idx] -> [a_seg] or:
+            return false
+        if not (call route_seg_matches([p_seg], [a_seg])):
+            return false
+        idx += 1
+    return true
+
 # Match the active request against a static or dynamic route pattern (e.g. "GET /users/:id").
 # Supports named parameter placeholders prefixed with `:` without global `mut` state.
 # @param  pattern  TEXT  Route specification "<METHOD> <path_pattern>".
@@ -818,11 +916,17 @@ task client_ip() -> TEXT:
         return "127.0.0.1"
     return [trimmed]
 
+# Build the standard defense-in-depth HTTP security headers block as one string.
+# @return TEXT Multi-line HTTP security headers block.
+# @pure
+task security_headers_block() -> TEXT:
+    return "X-Content-Type-Options: nosniff\nX-Frame-Options: DENY\nReferrer-Policy: strict-origin-when-cross-origin\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:"
+
 # Emit standard defense-in-depth HTTP security headers exactly once before body separation.
 # @return void
 task emit_security_headers():
-    show "X-Content-Type-Options: nosniff"
-    show "X-Frame-Options: DENY"
+    block: call security_headers_block()
+    show "[block]"
     show "Referrer-Policy: strict-origin-when-cross-origin"
     show "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:"
 
@@ -895,6 +999,31 @@ task request_id() -> TEXT:
         return "req-cgi"
     return "req-cgi-[pid_txt]"
 
+# Combine CGI headers and body into a single buffered response string.
+# @param  headers  TEXT  Newline-separated CGI header lines.
+# @param  body     TEXT  Response body payload (empty for 304/303).
+# @return TEXT Complete CGI HTTP response ready for single-flush output.
+# @pure
+task build_cgi_response(headers: TEXT, body: TEXT) -> TEXT:
+    if [body] is empty:
+        return "[headers]\n"
+    return "[headers]\n\n[body]"
+
+# Flush a complete buffered CGI response to stdout in a single `show` call.
+# @param  payload  TEXT  Complete response string from `build_cgi_response()`.
+# @return void
+task flush_response(payload: TEXT):
+    show [payload]
+
+# Stream a large response in explicit chunks after emitting the header block once.
+# @param  headers  TEXT        Newline-separated CGI header lines.
+# @param  chunks   LIST<TEXT>  Pre-chunked body segments (e.g. 8-16 KB each).
+# @return void
+task send_chunked_stream(headers: TEXT, chunks: LIST<TEXT>):
+    show "[headers]\n"
+    each chunk in [chunks]:
+        show [chunk]
+
 # Emit an HTTP `304 Not Modified` response without a message body.
 # @param  etag       TEXT  Strong quoted ETag header value.
 # @param  cc_policy  TEXT  Cache-Control policy string.
@@ -903,12 +1032,9 @@ task write_cgi_not_modified(etag: TEXT, cc_policy: TEXT):
     safe_etag: call sanitize_header_value([etag])
     cc_hdr: call cache_control([cc_policy])
     rid: call request_id()
-    show "Status: 304 Not Modified"
-    show "ETag: [safe_etag]"
-    show [cc_hdr]
-    show "X-Request-Id: [rid]"
-    call emit_security_headers()
-    show ""
+    sec: call security_headers_block()
+    hdrs: "Status: 304 Not Modified\nETag: [safe_etag]\n[cc_hdr]\nX-Request-Id: [rid]\n[sec]"
+    call flush_response(call build_cgi_response([hdrs], ""))
 
 # Emit an HTTP 303 See Other redirect response with session cookie and security headers.
 # Used by POST handlers following the PRG (Post-Redirect-Get) pattern.
@@ -921,13 +1047,9 @@ task redirect(location: TEXT):
     cookie_raw: call session_cookie_header()
     safe_cookie: call sanitize_header_value([cookie_raw])
     rid: call request_id()
-    show "Status: 303 See Other"
-    show "Location: [safe_loc]"
-    show "Cache-Control: no-store, private"
-    show "X-Request-Id: [rid]"
-    show [safe_cookie]
-    call emit_security_headers()
-    show ""
+    sec: call security_headers_block()
+    hdrs: "Status: 303 See Other\nLocation: [safe_loc]\nCache-Control: no-store, private\nX-Request-Id: [rid]\n[safe_cookie]\n[sec]"
+    call flush_response(call build_cgi_response([hdrs], ""))
 
 # Emit a JSON HTTP response with CGI headers, `no-store` cache policy, and security headers.
 # @param  status     NUMBER  HTTP status code (e.g. 200, 400, 401, 404).
@@ -940,14 +1062,9 @@ task render_json(status: NUMBER, json_body: TEXT):
     cookie_raw: call session_cookie_header()
     safe_cookie: call sanitize_header_value([cookie_raw])
     rid: call request_id()
-    show "Status: [status_line]"
-    show "Content-Type: application/json; charset=utf-8"
-    show "Cache-Control: no-store, private"
-    show "X-Request-Id: [rid]"
-    show [safe_cookie]
-    call emit_security_headers()
-    show ""
-    show [json_body]
+    sec: call security_headers_block()
+    hdrs: "Status: [status_line]\nContent-Type: application/json; charset=utf-8\nCache-Control: no-store, private\nX-Request-Id: [rid]\n[safe_cookie]\n[sec]"
+    call flush_response(call build_cgi_response([hdrs], [json_body]))
 
 # Emit a cacheable JSON HTTP response with `ETag` and `304 Not Modified` support.
 # @param  status     NUMBER  HTTP status code (typically 200).
@@ -962,14 +1079,9 @@ task render_json_cached(status: NUMBER, json_body: TEXT, cc_policy: TEXT):
     status_line: call http_status_text([status])
     cc_hdr: call cache_control([cc_policy])
     rid: call request_id()
-    show "Status: [status_line]"
-    show "Content-Type: application/json; charset=utf-8"
-    show "ETag: [etag]"
-    show [cc_hdr]
-    show "X-Request-Id: [rid]"
-    call emit_security_headers()
-    show ""
-    show [json_body]
+    sec: call security_headers_block()
+    hdrs: "Status: [status_line]\nContent-Type: application/json; charset=utf-8\nETag: [etag]\n[cc_hdr]\nX-Request-Id: [rid]\n[sec]"
+    call flush_response(call build_cgi_response([hdrs], [json_body]))
 
 # Emit standard CGI HTTP HTML headers with provided `cookie_hdr` and security headers.
 # Enforces `Cache-Control: no-store, private` so dynamic CSRF/flash pages are never cached.
@@ -981,14 +1093,9 @@ task write_cgi_response_with(status_code: NUMBER, html_body: TEXT, cookie_hdr: T
     status_line: call http_status_text([status_code])
     safe_cookie: call sanitize_header_value([cookie_hdr])
     rid: call request_id()
-    show "Status: [status_line]"
-    show "Content-Type: text/html; charset=utf-8"
-    show "Cache-Control: no-store, private"
-    show "X-Request-Id: [rid]"
-    show [safe_cookie]
-    call emit_security_headers()
-    show ""
-    show [html_body]
+    sec: call security_headers_block()
+    hdrs: "Status: [status_line]\nContent-Type: text/html; charset=utf-8\nCache-Control: no-store, private\nX-Request-Id: [rid]\n[safe_cookie]\n[sec]"
+    call flush_response(call build_cgi_response([hdrs], [html_body]))
 
 # Begin a lightweight Server-Sent Events (SSE) HTTP stream over non-blocking `epoll`.
 # Emits `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache`,

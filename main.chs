@@ -13,45 +13,60 @@ import "./features/users/list.chs"
 import "./features/users/create.chs"
 import "./features/users/delete.chs"
 
-# Dispatch an incoming HTTP request across static and dynamic (`:id`) routes.
-# Isolated into a task to keep control flow shallow ([E005]).
+# Lazily initialize CGI session cookie and database connection only for DB-backed routes.
+# @return FLAG `true` if database configuration is valid and reachable.
+task ensure_db_ready() -> FLAG:
+    _sid: call session_init()
+    db_ok: call connect_db()
+    if not [db_ok]:
+        call render_error(500, "Missing or invalid DB_DRIVER / DB_TARGET in .env or environment")
+        return false
+    return true
+
+# Dispatch an incoming HTTP request using single-pass key parsing, fast-path static routes,
+# early method guard, and lazy DB/session initialization.
 # @return void
 task dispatch_http():
-    if call route_match("GET /health"):
+    env "REQUEST_METHOD" or "GET" -> [raw_method]
+    http_m: call parse_http_method([raw_method])
+    if not http_m.method_is_allowed():
+        call render_error(405, "Unsupported HTTP method: [raw_method]")
+        return
+
+    req_key: call parse_request_key()
+    if req_key.route_matches_key("GET /health"):
         do health_handler
         return
-    if call route_match("GET /metrics"):
+    if req_key.route_matches_key("GET /metrics"):
         do metrics_handler
         return
-    if call route_match("GET /events"):
+    if req_key.route_matches_key("GET /events"):
         call sse_begin()
         call sse_send("ping", "ok")
         return
-    if call route_match("GET /"):
+    if req_key.route_matches_key("GET /") or req_key.route_matches_key("GET /users"):
+        if not call ensure_db_ready():
+            return
         do users_list
         return
-    if call route_match("GET /users"):
-        do users_list
-        return
-    if call route_match("GET /users/:id"):
+    if req_key.route_matches_key("GET /users/:id"):
+        if not call ensure_db_ready():
+            return
         do users_show_json
         return
-    if call route_match("POST /users"):
+    if req_key.route_matches_key("POST /users"):
+        if not call ensure_db_ready():
+            return
         do users_create
         return
-    if call route_match("POST /users/delete"):
+    if req_key.route_matches_key("POST /users/delete"):
+        if not call ensure_db_ready():
+            return
         do users_delete
         return
-    current_route: call route()
-    call render_error(404, "Unmatched route: [current_route]")
+    call render_error(404, "Unmatched route: [req_key]")
 
-# 1. Initialize request session & verify `.env` database settings before routing
-_sid: call session_init()
-db_ready: call connect_db()
-if not [db_ready]:
-    call render_error(500, "Missing or invalid DB_DRIVER / DB_TARGET in .env or environment")
-else:
-    do dispatch_http
+do dispatch_http
 
 # -----------------------------------------------------------------------------
 # Built-in Unit Tests (`chant test --sanitize main.chs`)

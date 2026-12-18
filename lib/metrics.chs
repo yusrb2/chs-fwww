@@ -73,9 +73,6 @@ task metrics_handler():
     if call db_ping():
         db_up = "1"
     body: call metrics_prometheus_body([req_total], [err_total], [not_mod_total], [bytes_sent], [active_conns], [db_up])
-    show "Status: 200 OK"
-    show "Content-Type: text/plain; version=0.0.4; charset=utf-8"
-    show "Cache-Control: no-store, private"
-    call emit_security_headers()
-    show ""
-    show [body]
+    sec: call security_headers_block()
+    hdrs: "Status: 200 OK\nContent-Type: text/plain; version=0.0.4; charset=utf-8\nCache-Control: no-store, private\n[sec]"
+    call flush_response(call build_cgi_response([hdrs], [body]))
