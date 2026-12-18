@@ -1,0 +1,13 @@
+<tr>
+    <td>{{id}}</td>
+    <td class="cell-pre">{{name}}</td>
+    <td>{{email}}</td>
+    <td>{{created_at}}</td>
+    <td>
+        <form method="POST" action="/users/delete" class="inline-form">
+            <input type="hidden" name="_csrf" value="{{csrf}}">
+            <input type="hidden" name="id" value="{{id}}">
+            <button type="submit" class="btn-danger" data-confirm-delete="true">Hapus</button>
+        </form>
+    </td>
+</tr>

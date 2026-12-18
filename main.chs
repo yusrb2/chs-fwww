@@ -1,0 +1,140 @@
+# main.chs - CGI Entry Point, Route Dispatcher, & Built-in Unit Tests
+
+import "./lib/fwww.chs"
+import "./lib/auth.chs"
+import "./lib/log.chs"
+import "./lib/session.chs"
+import "./lib/rate_limit.chs"
+import "./lib/upload.chs"
+import "./lib/metrics.chs"
+import "./core/validate.chs"
+import "./models/user.chs"
+import "./features/users/list.chs"
+import "./features/users/create.chs"
+import "./features/users/delete.chs"
+
+# Dispatch an incoming HTTP request across static and dynamic (`:id`) routes.
+# Isolated into a task to keep control flow shallow ([E005]).
+# @return void
+task dispatch_http():
+    if call route_match("GET /health"):
+        do health_handler
+        return
+    if call route_match("GET /metrics"):
+        do metrics_handler
+        return
+    if call route_match("GET /events"):
+        call sse_begin()
+        call sse_send("ping", "ok")
+        return
+    if call route_match("GET /"):
+        do users_list
+        return
+    if call route_match("GET /users"):
+        do users_list
+        return
+    if call route_match("GET /users/:id"):
+        do users_show_json
+        return
+    if call route_match("POST /users"):
+        do users_create
+        return
+    if call route_match("POST /users/delete"):
+        do users_delete
+        return
+    current_route: call route()
+    call render_error(404, "Unmatched route: [current_route]")
+
+# 1. Initialize request session & verify `.env` database settings before routing
+_sid: call session_init()
+db_ready: call connect_db()
+if not [db_ready]:
+    call render_error(500, "Missing or invalid DB_DRIVER / DB_TARGET in .env or environment")
+else:
+    do dispatch_http
+
+# -----------------------------------------------------------------------------
+# Built-in Unit Tests (`chant test --sanitize main.chs`)
+# Automatically excluded from production binaries compiled via `chant build`.
+# -----------------------------------------------------------------------------
+
+test "pure text length, search, and positive ID validators":
+    assert call is_length_between("Budi", 2, 80) is true
+    assert call is_length_between("A", 2, 80) is false
+    assert call is_length_between("   ", 2, 80) is false
+    assert call is_positive_id("1") is true
+    assert call is_positive_id("42") is true
+    assert call is_positive_id("0") is false
+    assert call is_positive_id("-5") is false
+    assert call is_positive_id("1 OR 1=1") is false
+    assert call validate_search_error("") is ""
+    assert call validate_search_error("budi") is ""
+
+test "pure email format and educational error messages":
+    assert call is_valid_email("Budi@Example.com") is true
+    assert call is_valid_email("ani.sari@kampus.ac.id") is true
+    assert call is_valid_email("tanpa-at.com") is false
+    assert call is_valid_email("budi@localhost") is false
+    assert call validate_name_error(" ") contains "spasi"
+    assert call validate_email_error("budi") contains "nama@domain.com"
+    assert call validate_id_error("-1") contains "angka bulat positif"
+
+test "sql_escape, html_escape, url_decode, and parameter binding safety":
+    assert call sql_escape("' OR 1=1 --") is "'' OR 1=1 --"
+    assert call html_escape("<script>alert(1)</script>") is "&lt;script&gt;alert(1)&lt;/script&gt;"
+    assert call url_decode("nama=Budi%20Santoso&mail=budi%40x.com") is "nama=Budi Santoso&mail=budi@x.com"
+    bound: call build_sqlite_bind_sql(["' OR 1=1 --", "a,b|c\nd"])
+    assert [bound] contains "('?1', ''' OR 1=1 --')"
+    assert [bound] contains "('?2', 'a,b|c\nd')"
+
+test "password_hash, password_verify, and auth session guards":
+    hashed: call password_hash("secret-chant-pass")
+    assert [hashed] starts with "pbkdf2-sha256$100000$"
+    assert call password_verify("secret-chant-pass", [hashed]) is true
+    assert call password_verify("wrong-password", [hashed]) is false
+    call auth_logout()
+    assert call auth_current_user_id() is 0
+    assert call auth_login(7) is true
+    assert call auth_current_user_id() is 7
+    assert call require_auth() is true
+    call auth_logout()
+    assert call auth_current_user_id() is 0
+
+test "upload_save_safe enforces traversal, extension whitelist, and max bytes":
+    bad_trav: call upload_save_safe("../../evil.sh", "echo pwn", "txt,png", 1024)
+    assert [bad_trav] is ""
+    bad_ext: call upload_save_safe("shell.php", "<?php ?>", "txt,png,jpg,pdf", 1024)
+    assert [bad_ext] is ""
+    bad_size: call upload_save_safe("big.txt", "1234567890", "txt", 5)
+    assert [bad_size] is ""
+    good_txt: call upload_save_safe("notes.txt", "hello-safe", "txt,png", 1024)
+    assert [good_txt] ends with ".txt"
+    run exec ["rm", "-f", "./uploads/[good_txt]"] or skip
+
+test "etag_hash and cache_control generate deterministic safe headers":
+    e1: call etag_hash("<h1>Hello Chant</h1>")
+    e2: call etag_hash("<h1>Hello Chant</h1>")
+    e3: call etag_hash("<h1>Hello World</h1>")
+    assert [e1] is [e2]
+    assert [e1] is not [e3]
+    assert [e1] starts with "\""
+    assert [e1] ends with "\""
+    cc1: call cache_control("public, max-age=60")
+    assert [cc1] is "Cache-Control: public, max-age=60"
+    cc2: call cache_control("")
+    assert [cc2] is "Cache-Control: no-store, private"
+
+test "metrics_prometheus_body formats standard Prometheus counters and gauges":
+    txt: call metrics_prometheus_body("42", "1", "5", "8192", "3", "1")
+    assert [txt] contains "# TYPE fwww_requests_total counter"
+    assert [txt] contains "fwww_requests_total 42"
+    assert [txt] contains "fwww_responses_304_total 5"
+    assert [txt] contains "fwww_bytes_sent_total 8192"
+    assert [txt] contains "fwww_active_connections 3"
+    assert [txt] contains "fwww_db_up 1"
+
+test "request_id and log_request_id return non-empty tracing IDs":
+    rid: call request_id()
+    assert [rid] is not empty
+    lrid: call log_request_id()
+    assert [lrid] is not empty

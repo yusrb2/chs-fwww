@@ -1,0 +1,53 @@
+<section class="page-head">
+    <h1>Manajemen Pengguna</h1>
+    <p class="subtitle">Alur CGI SSR: CSRF &rarr; Validasi Murni &rarr; Codegen Micro-ORM &rarr; PRG Redirect</p>
+</section>
+
+<div class="grid-layout">
+    <section class="panel">
+        <h2>Tambah Pengguna</h2>
+        <form method="POST" action="/users" class="stack-form">
+            <input type="hidden" name="_csrf" value="{{csrf}}">
+            <div class="field">
+                <label for="name">Nama Lengkap</label>
+                <input id="name" name="name" type="text" placeholder="Contoh: Budi Santoso" required minlength="2" maxlength="80">
+            </div>
+            <div class="field">
+                <label for="email">Alamat Email</label>
+                <input id="email" name="email" type="email" placeholder="nama@domain.com" required maxlength="120">
+            </div>
+            <button type="submit" class="btn-primary">Simpan Pengguna</button>
+        </form>
+    </section>
+
+    <section class="panel">
+        <div class="panel-header">
+            <h2>Daftar Pengguna</h2>
+            <form method="GET" action="/users" class="search-form">
+                <input name="q" type="search" placeholder="Cari nama atau email..." aria-label="Cari pengguna">
+                <button type="submit" class="btn-secondary">Cari</button>
+            </form>
+        </div>
+
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        <th>Nama</th>
+                        <th>Email</th>
+                        <th>Dibuat (UTC)</th>
+                        <th>Aksi</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {{rows}}
+                </tbody>
+            </table>
+        </div>
+
+        <nav class="pagination" aria-label="Navigasi halaman">
+            {{pagination}}
+        </nav>
+    </section>
+</div>

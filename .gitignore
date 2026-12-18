@@ -1,0 +1,13 @@
+.env
+*.db
+*.db-wal
+*.db-shm
+logs/*.log
+logs/.i18n_*
+uploads/*
+!uploads/.gitkeep
+!logs/.gitkeep
+app.cgi
+fwww
+fwww_db
+fwww_httpd

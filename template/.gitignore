@@ -1,0 +1,12 @@
+.env
+app.cgi
+fwww
+fwww_db
+fwww_httpd
+data/*.db
+data/*.db-*
+logs/*.log
+logs/.*
+!logs/.gitkeep
+uploads/*
+!uploads/.gitkeep
