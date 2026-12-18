@@ -15,6 +15,7 @@ import "./log.chs"
 # Normalize colon-separated OpenSSL hex output to lowercase hexadecimal text.
 # @param  raw_hex  TEXT  Hex output formatted by OpenSSL (`AA:BB:...`).
 # @return TEXT Lowercase continuous hex digest string.
+# @pure
 task auth_clean_hex(raw_hex: TEXT) -> TEXT:
     no_colons: replace ":" with "" in [raw_hex]
     trimmed: trim [no_colons]

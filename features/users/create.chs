@@ -29,12 +29,12 @@ task users_create():
     email: lower [email_trimmed]
 
     # 2. VALIDATION - Enforce business rules using pure core functions
-    name_err: call validate_name_error([name])
+    name_err: name.validate_name_error()
     if [name_err] is not empty:
         call flash_set("error", [name_err])
         call redirect("/users")
         return
-    email_err: call validate_email_error([email])
+    email_err: email.validate_email_error()
     if [email_err] is not empty:
         call flash_set("error", [email_err])
         call redirect("/users")

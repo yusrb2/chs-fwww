@@ -7,6 +7,7 @@ import "../../models/user.chs"
 # Escape JSON special characters for string values in lightweight `render_json` output.
 # @param  raw  TEXT  Untrusted string value.
 # @return TEXT JSON-safe escaped string content without outer quotes.
+# @pure
 task json_escape_str(raw: TEXT) -> TEXT:
     s1: replace "\\" with "\\\\" in [raw]
     s2: replace "\"" with "\\\"" in [s1]
@@ -19,6 +20,7 @@ task json_escape_str(raw: TEXT) -> TEXT:
 # @param  total_rows  NUMBER  Total user rows stored in database.
 # @param  per_page    NUMBER  Maximum rows rendered per page.
 # @return TEXT Pre-escaped pagination HTML controls.
+# @pure
 task build_users_pagination(page: NUMBER, total_rows: NUMBER, per_page: NUMBER) -> TEXT:
     mut total_pages: 1
     if [total_rows] > [per_page]:
@@ -53,7 +55,7 @@ task users_list():
         page = [parsed_page]
 
     # 2. VALIDATION - Enforce business rules using pure core functions
-    search_err: call validate_search_error([keyword])
+    search_err: keyword.validate_search_error()
     if [search_err] is not empty:
         call render_page(400, "views/message.html", "Pencarian Tidak Valid", "msg", [search_err])
         return
@@ -82,15 +84,12 @@ task users_list():
         get [fields][1] -> [raw_name] or skip
         get [fields][2] -> [raw_email] or skip
         get [fields][3] -> [raw_created] or skip
-        safe_id: call html_escape([raw_id])
-        safe_name: call html_escape([raw_name])
-        safe_email: call html_escape([raw_email])
-        safe_created: call html_escape([raw_created])
-        r1: call tpl_replace([row_tpl], "id", [safe_id])
-        r2: call tpl_replace([r1], "name", [safe_name])
-        r3: call tpl_replace([r2], "email", [safe_email])
-        r4: call tpl_replace([r3], "created_at", [safe_created])
-        table_rows = "[table_rows][r4]"
+        safe_id: raw_id.html_escape()
+        safe_name: raw_name.html_escape()
+        safe_email: raw_email.html_escape()
+        safe_created: raw_created.html_escape()
+        row_html: row_tpl.tpl_replace("id", [safe_id]).tpl_replace("name", [safe_name]).tpl_replace("email", [safe_email]).tpl_replace("created_at", [safe_created])
+        table_rows = "[table_rows][row_html]"
 
     if [table_rows] is empty:
         table_rows = "<tr><td colspan=\"5\" class=\"empty-row\">Belum ada data pengguna.</td></tr>"

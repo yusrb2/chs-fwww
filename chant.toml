@@ -1,0 +1,5 @@
+[package]
+name = "chs-fwww"
+version = "1.0.0"
+
+[dependencies]

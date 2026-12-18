@@ -13,6 +13,7 @@ import "./log.chs"
 # Clean colon-delimited OpenSSL hex output into lowercase hex characters.
 # @param  raw_hex  TEXT  Hex bytes from OpenSSL CLI.
 # @return TEXT Lowercase hex string.
+# @pure
 task sess_clean_hex(raw_hex: TEXT) -> TEXT:
     no_colons: replace ":" with "" in [raw_hex]
     trimmed: trim [no_colons]
@@ -21,6 +22,7 @@ task sess_clean_hex(raw_hex: TEXT) -> TEXT:
 # Escape raw HTML metacharacters inside flash notification banners.
 # @param  raw  TEXT  Untrusted flash text.
 # @return TEXT Safe HTML text.
+# @pure
 task sess_html_escape(raw: TEXT) -> TEXT:
     s1: replace "&" with "&amp;" in [raw]
     s2: replace "<" with "&lt;" in [s1]
@@ -121,6 +123,7 @@ task session_init() -> TEXT:
 # @param  sid  TEXT  Verified 32-hex session ID.
 # @param  sig  TEXT  Verified 32-hex HMAC signature.
 # @return TEXT Complete `Set-Cookie: ...` HTTP header line.
+# @pure
 task session_cookie_for(sid: TEXT, sig: TEXT) -> TEXT:
     return "Set-Cookie: fwww_sid=[sid].[sig]; HttpOnly; SameSite=Lax; Path=/"
 

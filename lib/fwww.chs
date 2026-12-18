@@ -18,6 +18,7 @@ import "./session.chs"
 # Prevents user input from forging column or row boundaries in structured DB output.
 # @param  raw  TEXT  Untrusted input string.
 # @return TEXT Sanitized string with control separators removed.
+# @pure
 task strip_record_seps(raw: TEXT) -> TEXT:
     no_us: replace "\x1f" with "" in [raw]
     return replace "\x1e" with "" in [no_us]
@@ -28,6 +29,7 @@ task strip_record_seps(raw: TEXT) -> TEXT:
 # @return TEXT SQL-escaped string safe for single-quoted literals.
 # @example
 # safe_name: call sql_escape("O'Reilly")
+# @pure
 task sql_escape(raw: TEXT) -> TEXT:
     no_cr: replace "\r" with "" in [raw]
     clean: call strip_record_seps([no_cr])
@@ -39,6 +41,7 @@ task sql_escape(raw: TEXT) -> TEXT:
 # @return TEXT HTML-entity encoded string safe inside HTML text and attributes.
 # @example
 # safe: call html_escape("<script>alert(1)</script>")
+# @pure
 task html_escape(raw: TEXT) -> TEXT:
     s1: replace "&" with "&amp;" in [raw]
     s2: replace "<" with "&lt;" in [s1]
@@ -50,6 +53,7 @@ task html_escape(raw: TEXT) -> TEXT:
 # Percent-literal `%25` is decoded last so doubly encoded sequences stay intact.
 # @param  raw  TEXT  URL-encoded form or query fragment.
 # @return TEXT Decoded UTF-8 text string.
+# @pure
 task url_decode(raw: TEXT) -> TEXT:
     no_nul: replace "%00" with "" in [raw]
     s_sp: replace "+" with " " in [no_nul]
@@ -96,6 +100,7 @@ task url_decode(raw: TEXT) -> TEXT:
 # Preserves any additional `=` characters appearing inside the value itself.
 # @param  pair  TEXT  Encoded `key=value` segment.
 # @return TEXT Extracted raw value or empty string if missing.
+# @pure
 task extract_kv_value(pair: TEXT) -> TEXT:
     parts: split [pair] by "="
     mut acc: ""
@@ -277,6 +282,7 @@ task connect_db() -> FLAG:
 # Separates SQL structure (`?`) from bound values to prevent SQL injection structurally.
 # @param  params  LIST<TEXT>  Positional parameter values bound to `?1`, `?2`, ...
 # @return TEXT SQL command initializing `temp.sqlite_parameters` before execution.
+# @pure
 task build_sqlite_bind_sql(params: LIST<TEXT>) -> TEXT:
     calc count of [params] -> [n]
     if [n] <= 0:
@@ -297,6 +303,7 @@ task build_sqlite_bind_sql(params: LIST<TEXT>) -> TEXT:
 # @param  raw_p             TEXT  Untrusted parameter string.
 # @param  escape_backslash  FLAG  Set `true` for MySQL default backslash rules.
 # @return TEXT Single-quoted escaped SQL literal.
+# @pure
 task format_sql_param(raw_p: TEXT, escape_backslash: FLAG) -> TEXT:
     esc_base: call sql_escape([raw_p])
     if [escape_backslash]:
@@ -309,6 +316,7 @@ task format_sql_param(raw_p: TEXT, escape_backslash: FLAG) -> TEXT:
 # @param  params            LIST<TEXT>  Ordered parameter values.
 # @param  escape_backslash  FLAG        Whether backslashes should be doubled.
 # @return TEXT Bound SQL command string.
+# @pure
 task bind_ordered_sql(sql: TEXT, params: LIST<TEXT>, escape_backslash: FLAG) -> TEXT:
     calc count of [params] -> [pcount]
     if [pcount] <= 0:
@@ -328,6 +336,7 @@ task bind_ordered_sql(sql: TEXT, params: LIST<TEXT>, escape_backslash: FLAG) -> 
 # Pack positional query parameters into a single ASCII `\x1f`-delimited string.
 # @param  params  LIST<TEXT>  Positional parameter values.
 # @return TEXT Unit-separated parameter payload.
+# @pure
 task pack_params_us(params: LIST<TEXT>) -> TEXT:
     mut packed: ""
     mut idx: 0
@@ -435,6 +444,7 @@ task db_query(sql: TEXT) -> LIST<TEXT>:
 # Split one structured row returned by `db_query_params` into column strings.
 # @param  record  TEXT  Single record entry from `db_query_params`.
 # @return LIST<TEXT> List of raw column values in SELECT order.
+# @pure
 task split_fields(record: TEXT) -> LIST<TEXT>:
     return split [record] by "\x1f"
 
@@ -527,6 +537,7 @@ task db_exec_tx(statements: LIST<TEXT>) -> FLAG:
 # Normalize a raw URI path by removing query strings and trailing non-root slashes.
 # @param  raw_path  TEXT  Raw CGI PATH_INFO or REQUEST_URI string.
 # @return TEXT Normalized canonical path starting with "/".
+# @pure
 task normalize_path(raw_path: TEXT) -> TEXT:
     no_q_parts: split [raw_path] by "?"
     get [no_q_parts][0] -> [path_only] or:
@@ -574,6 +585,7 @@ task resolve_uri_route(method: TEXT) -> TEXT:
 # @param  p_seg  TEXT  Segment from route pattern.
 # @param  a_seg  TEXT  Segment from active request path.
 # @return FLAG `true` when pattern segment matches the actual path segment.
+# @pure
 task route_seg_matches(p_seg: TEXT, a_seg: TEXT) -> FLAG:
     if [p_seg] starts with ":":
         return [a_seg] is not empty
@@ -713,6 +725,7 @@ task read_stdin_stream() -> TEXT:
 # @param  encoded     TEXT  Raw form body or query string.
 # @param  target_key  TEXT  Field name to look up.
 # @return TEXT Decoded field value or empty string if absent.
+# @pure
 task find_urlencoded_field(encoded: TEXT, target_key: TEXT) -> TEXT:
     clean_src: trim [encoded]
     if [clean_src] is empty:
@@ -734,6 +747,7 @@ task find_urlencoded_field(encoded: TEXT, target_key: TEXT) -> TEXT:
 # @return TEXT Decoded field value or empty string if missing.
 # @example
 # name: call input_text([body], "name")
+# @pure
 task input_text(body: TEXT, key: TEXT) -> TEXT:
     return call find_urlencoded_field([body], [key])
 
@@ -760,12 +774,14 @@ task load_view(view_path: TEXT) -> TEXT:
 # @param  key         TEXT  Placeholder identifier without braces.
 # @param  value_html  TEXT  Escaped text or trusted HTML fragment to inject.
 # @return TEXT Updated HTML string.
+# @pure
 task tpl_replace(tpl: TEXT, key: TEXT, value_html: TEXT) -> TEXT:
     return replace "{{[key]}}" with [value_html] in [tpl]
 
 # Map a numeric HTTP status code to its standard CGI status reason string.
 # @param  code  NUMBER  HTTP status code (200, 201, 303, 400, 401, 403, 404, 405, 429, 500).
 # @return TEXT Formatted CGI status string (e.g. "429 Too Many Requests").
+# @pure
 task http_status_text(code: NUMBER) -> TEXT:
     match [code]:
         200 -> return "200 OK"
@@ -784,6 +800,7 @@ task http_status_text(code: NUMBER) -> TEXT:
 # Remove CR and LF characters from HTTP header values to prevent CRLF header injection.
 # @param  raw  TEXT  Header component string.
 # @return TEXT Single-line header-safe string.
+# @pure
 task sanitize_header_value(raw: TEXT) -> TEXT:
     no_cr: replace "\r" with "" in [raw]
     return replace "\n" with "" in [no_cr]
@@ -1121,6 +1138,7 @@ task error_view_path(status: NUMBER) -> TEXT:
 # Return user-safe neutral message for an HTTP error code.
 # @param  status  NUMBER  HTTP error status code.
 # @return TEXT Neutral user-facing message safe for production output.
+# @pure
 task error_public_message(status: NUMBER) -> TEXT:
     match [status]:
         403 -> return "Access denied. Your CSRF security token is invalid or expired."
@@ -1132,6 +1150,7 @@ task error_public_message(status: NUMBER) -> TEXT:
 # Map an HTTP error code to a concise browser `<title>` string.
 # @param  status  NUMBER  HTTP error status code.
 # @return TEXT Short error title.
+# @pure
 task error_page_title(status: NUMBER) -> TEXT:
     match [status]:
         403 -> return "403 Forbidden"

@@ -11,6 +11,7 @@ import "./log.chs"
 # @param  ext           TEXT  Lowercase alphanumeric extension without dot (e.g. "png").
 # @param  allowed_exts  TEXT  Comma-separated whitelist (e.g. "png,jpg,pdf,txt").
 # @return FLAG `true` when `ext` matches one of the whitelisted extensions.
+# @pure
 task upload_ext_allowed(ext: TEXT, allowed_exts: TEXT) -> FLAG:
     if not ([ext] matches "^[a-z0-9]{1,10}$"):
         return false

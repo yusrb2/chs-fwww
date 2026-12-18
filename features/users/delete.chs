@@ -19,7 +19,7 @@ task users_delete():
     user_id: trim [raw_id]
 
     # 2. VALIDATION - Enforce positive integer ID rules using pure core validator
-    id_err: call validate_id_error([user_id])
+    id_err: user_id.validate_id_error()
     if [id_err] is not empty:
         call flash_set("error", [id_err])
         call redirect("/users")
