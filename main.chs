@@ -2,6 +2,7 @@
 
 import "./lib/fwww.chs"
 import "./lib/prod.chs"
+import "./lib/v2.chs"
 import "./lib/auth.chs"
 import "./lib/log.chs"
 import "./lib/session.chs"
@@ -257,3 +258,53 @@ bench "prod: decode_url_component zero-copy fast path":
     s: SLICE = black_box("plain_ascii_field_value_12345")
     r: call decode_url_component([s])
     _sink: black_box([r])
+
+test "v2: HTTP/1.1 parser, smuggling 400, header limit 413, and Keep-Alive":
+    ok_req: call parse_http1_request("GET /api/users HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n", 8192, 64)
+    assert ok_req.is_ok()
+    smuggle: call parse_http1_request("POST / HTTP/1.1\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n", 8192, 64)
+    assert not smuggle.is_ok()
+    too_big: call parse_http1_request("GET / HTTP/1.1\r\nHost: localhost\r\n", 10, 64)
+    assert not too_big.is_ok()
+
+test "v2: streaming limit, chunked framing, SSE, and sendfile headers":
+    assert call stream_body_check(512, 1024, 1048576).is_ok()
+    assert not call stream_body_check(2097152, 1024, 1048576).is_ok()
+    assert call format_chunk("hello") == "5\r\nhello\r\n"
+    sse: TEXT = call format_sse_event("msg", "7", "hi")
+    assert [sse] contains "event: msg"
+    assert [sse] contains "data: hi"
+    sf: call serve_file_headers("app.css", 128, "", "W/\"1\"")
+    assert sf.is_ok()
+    assert not call serve_file_headers("../etc/passwd", 128, "", "W/\"1\"").is_ok()
+
+test "v2: WebSocket RFC 6455 SHA-1/Base64 vector and frame parser":
+    acc: TEXT = call ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==")
+    assert [acc] == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    hs: TEXT = call ws_handshake_response("dGhlIHNhbXBsZSBub25jZQ==")
+    assert [hs] contains "HTTP/1.1 101 Switching Protocols"
+    f_ok: call parse_ws_frame_header(129, 133, 0, 65536)
+    assert f_ok.is_ok()
+    f_big: call parse_ws_frame_header(130, 254, 131072, 65536)
+    assert not f_big.is_ok()
+
+test "v2: fixed ring-buffer JobQueue backpressure":
+    q: LIST<TEXT> = []
+    assert call ring_enqueue([q], 1, "j1").is_ok()
+    full_q: LIST<TEXT> = ["j1"]
+    assert not call ring_enqueue([full_q], 1, "j2").is_ok()
+    assert call ring_dequeue([full_q]).is_ok()
+    empty_q: LIST<TEXT> = []
+    assert not call ring_dequeue([empty_q]).is_ok()
+
+bench "v2: HTTP/1.1 zero-copy request parser":
+    raw: SLICE = black_box("GET /users/42 HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n")
+    r: call parse_http1_request([raw], 8192, 64)
+    _sink: black_box([r])
+
+bench "v2: SSE event formatting":
+    ev: SLICE = black_box("ping")
+    id_s: SLICE = black_box("42")
+    data: SLICE = black_box("{\"ok\":true}")
+    out: call format_sse_event([ev], [id_s], [data])
+    _sink: black_box([out])
