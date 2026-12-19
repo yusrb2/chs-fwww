@@ -58,9 +58,7 @@ task upload_save_safe(raw_filename: TEXT, content: TEXT, allowed_exts: TEXT, max
     mut limit_bytes: [max_bytes]
     if [limit_bytes] <= 0:
         max_cfg: call read_env_config("UPLOAD_MAX_BYTES", "1048576")
-        to number [max_cfg] -> [parsed_max] or:
-            limit_bytes = 1048576
-        limit_bytes = [parsed_max]
+        limit_bytes = call parse_pos_num_or([max_cfg], 1048576)
 
     upload_dir_raw: call read_env_config("UPLOAD_DIR", "./uploads")
     upload_dir: trim [upload_dir_raw]

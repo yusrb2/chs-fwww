@@ -28,7 +28,7 @@ task build_users_pagination(page: NUMBER, total_rows: NUMBER, per_page: NUMBER) 
         whole: ([total_rows] - [rem]) / [per_page]
         if [rem] > 0:
             total_pages = [whole] + 1
-        else:
+        if [rem] <= 0 and [whole] > 1:
             total_pages = [whole]
     mut prev_html: "<span class=\"page-link-disabled\">Prev</span>"
     if [page] > 1:
@@ -48,11 +48,7 @@ task users_list():
     raw_query: call query_param("q")
     keyword: trim [raw_query]
     raw_page: call query_param("page")
-    mut page: 1
-    to number [raw_page] -> [parsed_page] or:
-        page = 1
-    if [parsed_page] >= 1:
-        page = [parsed_page]
+    page: call parse_pos_num_or([raw_page], 1)
 
     # 2. VALIDATION - Enforce business rules using pure core functions
     search_err: keyword.validate_search_error()

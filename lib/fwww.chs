@@ -9,6 +9,9 @@
 
 import "./log.chs"
 import "./session.chs"
+import "std/io"
+import "std/utf8"
+import "std/time"
 
 # -----------------------------------------------------------------------------
 # 1. Security: SQL Escaping, HTML Escaping, & URL Decoding
@@ -657,6 +660,7 @@ task parse_request_key() -> TEXT:
 # @param  pattern     TEXT  Route specification "<METHOD> <path_pattern>".
 # @return FLAG `true` when the key matches the static or dynamic route pattern.
 # @pure
+#[allow(W014)]
 task route_matches_key(active_key: TEXT, pattern: TEXT) -> FLAG:
     if [active_key] is [pattern]:
         return true
@@ -695,6 +699,7 @@ task route_matches_key(active_key: TEXT, pattern: TEXT) -> FLAG:
 # @return FLAG `true` if HTTP method and every path segment match the active request.
 # @example
 # if call route_match("GET /users/:id"): ...
+#[allow(W014)]
 task route_match(pattern: TEXT) -> FLAG:
     active: call route()
     p_parts: split [pattern] by " "
@@ -729,6 +734,18 @@ task route_match(pattern: TEXT) -> FLAG:
         if not (call route_seg_matches([p_seg], [a_seg])):
             return false
     return true
+
+# Parse a positive integer string or return `fallback` on empty/non-positive input.
+# @param  s         TEXT    Raw input text.
+# @param  fallback  NUMBER  Default positive number when parsing fails.
+# @return NUMBER Parsed positive number or `fallback`.
+# @pure
+task parse_pos_num_or(s: TEXT, fallback: NUMBER) -> NUMBER:
+    to number [s] -> [n] or:
+        return [fallback]
+    if [n] > 0:
+        return [n]
+    return [fallback]
 
 # Extract a dynamic route parameter value from the active path given `pattern`.
 # Returns empty string when the pattern does not match or `name` is absent.
@@ -1323,3 +1340,83 @@ task render_cached_page(status: NUMBER, view_path: TEXT, title: TEXT, key: TEXT,
     call emit_security_headers()
     show ""
     show [full_page]
+
+# -----------------------------------------------------------------------------
+# 5. Modern Chant Idioms: Enums, Error Propagation, BufWriter, UTF-8, & Contracts
+# -----------------------------------------------------------------------------
+
+# Framework-level error domain for explicit Result<T, FwwwErr> propagation.
+#[derive(Debug, Eq, Clone)]
+enum FwwwErr:
+    IO_FAILED
+    INVALID_UTF8
+    BAD_REQUEST
+    NOT_FOUND
+    UNAUTHORIZED
+    INTERNAL_ERROR
+
+# Closed middleware dispatch set (zero vtable / dynamic dispatch overhead).
+#[derive(Debug, Eq, Clone)]
+enum MiddlewareKind:
+    SECURITY_HEADERS
+    CORS_PUBLIC
+    NO_CACHE
+    REQUEST_TRACE
+
+# Static contract for abstracting HTTP request sources in unit tests.
+contract RequestSource:
+    task read_method() -> TEXT
+    task read_path() -> TEXT
+
+# Validate that an incoming input slice is well-formed UTF-8.
+# @param  s  SLICE  Raw input slice.
+# @return Result<SLICE, FwwwErr> Validated slice or FwwwErr.INVALID_UTF8.
+# @pure
+task validate_utf8_input(s: SLICE) -> Result<SLICE, FwwwErr>:
+    if not (call utf8_is_valid([s])):
+        return Err(FwwwErr.INVALID_UTF8)
+    return Ok([s])
+
+# Safely sub-slice a UTF-8 string on codepoint boundaries using `std/utf8`.
+# @param  s      SLICE   Input UTF-8 slice.
+# @param  start  NUMBER  Start byte offset.
+# @param  end    NUMBER  End byte offset.
+# @return Result<SLICE, FwwwErr> Checked sub-slice or FwwwErr.INVALID_UTF8.
+# @pure
+task slice_utf8_input(s: SLICE, start: NUMBER, end: NUMBER) -> Result<SLICE, FwwwErr>:
+    sub: call utf8_slice_checked([s], [start], [end]).map_err(FwwwErr.INVALID_UTF8)?
+    return Ok([sub])
+
+# Emit a complete HTTP CGI response using stack-allocated `BufWriter` (`std/io`)
+# and return unused Arena pages to the OS via `arena_trim()`.
+# @param  status        NUMBER  HTTP status code.
+# @param  content_type  TEXT    Response MIME type.
+# @param  body          TEXT    Response payload.
+# @return Result<(), FwwwErr> Ok(()) or FwwwErr.IO_FAILED.
+task write_http_buf(status: NUMBER, content_type: TEXT, body: TEXT) -> Result<(), FwwwErr>:
+    status_line: call http_status_text([status])
+    rid: call request_id()
+    ts: call time_now_iso()
+    w: call io_stdout_writer()
+    defer call io_close([w])
+    _w1: call io_write_str([w], "Status: [status_line]\r\n").map_err(FwwwErr.IO_FAILED)?
+    _w2: call io_write_str([w], "Content-Type: [content_type]\r\n").map_err(FwwwErr.IO_FAILED)?
+    _w3: call io_write_str([w], "X-Request-Id: [rid]\r\n").map_err(FwwwErr.IO_FAILED)?
+    _w4: call io_write_str([w], "X-Timestamp: [ts]\r\n").map_err(FwwwErr.IO_FAILED)?
+    _w5: call io_write_str([w], "X-Content-Type-Options: nosniff\r\n").map_err(FwwwErr.IO_FAILED)?
+    _w6: call io_write_str([w], "\r\n").map_err(FwwwErr.IO_FAILED)?
+    _w7: call io_write_str([w], [body]).map_err(FwwwErr.IO_FAILED)?
+    _w8: call io_flush([w]).map_err(FwwwErr.IO_FAILED)?
+    call arena_trim()
+    return Ok(())
+
+# Exhaustive closed-enum middleware header builder (no fallback catch-all).
+# @param  kind  MiddlewareKind  Middleware variant to emit.
+# @return TEXT HTTP header lines.
+# @pure
+task apply_middleware(kind: MiddlewareKind) -> TEXT:
+    match [kind]:
+        MiddlewareKind.SECURITY_HEADERS -> return "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n"
+        MiddlewareKind.CORS_PUBLIC -> return "Access-Control-Allow-Origin: *\r\n"
+        MiddlewareKind.NO_CACHE -> return "Cache-Control: no-store, max-age=0\r\n"
+        MiddlewareKind.REQUEST_TRACE -> return "X-Powered-By: chs-fwww\r\n"

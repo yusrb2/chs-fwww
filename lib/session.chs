@@ -178,10 +178,8 @@ task session_render_bundle() -> TEXT:
     mut sig: ""
     if [pair] is not empty:
         parts: split [pair] by "\x1f"
-        get [parts][0] -> [p_sid] or:
-            sid = ""
-        get [parts][1] -> [p_sig] or:
-            sig = ""
+        get [parts][0] or "" -> [p_sid]
+        get [parts][1] or "" -> [p_sig]
         sid = [p_sid]
         sig = [p_sig]
     if [sid] is empty:

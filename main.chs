@@ -153,3 +153,38 @@ test "request_id and log_request_id return non-empty tracing IDs":
     assert [rid] is not empty
     lrid: call log_request_id()
     assert [lrid] is not empty
+
+test "std/utf8 validation, slice_utf8_input, and FwwwErr Result propagation":
+    ok_res: call validate_utf8_input("Halo Chant")
+    assert ok_res.is_ok()
+    sub_res: call slice_utf8_input("Halo Chant", 0, 4)
+    assert sub_res.is_ok()
+    bad_slice: call slice_utf8_input("Halo", 10, 2)
+    assert not bad_slice.is_ok()
+    e1: FwwwErr = FwwwErr.INVALID_UTF8
+    e2: FwwwErr = e1.clone()
+    assert [e1] == [e2]
+
+test "exhaustive enum middleware dispatch":
+    h1: call apply_middleware(MiddlewareKind.SECURITY_HEADERS)
+    assert [h1] contains "X-Frame-Options: DENY"
+    h2: call apply_middleware(MiddlewareKind.CORS_PUBLIC)
+    assert [h2] contains "Access-Control-Allow-Origin: *"
+    h3: call apply_middleware(MiddlewareKind.NO_CACHE)
+    assert [h3] contains "Cache-Control: no-store"
+    h4: call apply_middleware(MiddlewareKind.REQUEST_TRACE)
+    assert [h4] contains "X-Powered-By: chs-fwww"
+
+bench "route_matches_key and middleware dispatch":
+    k: TEXT = black_box("GET /users/42")
+    m: FLAG = call route_matches_key([k], "GET /users/:id")
+    h: TEXT = call apply_middleware(MiddlewareKind.SECURITY_HEADERS)
+    _sink1: black_box([m])
+    _sink2: black_box([h])
+
+bench "html_escape and utf8_is_valid":
+    s: TEXT = black_box("<script>alert('xss')</script>")
+    esc: TEXT = call html_escape([s])
+    ok: FLAG = call utf8_is_valid([s])
+    _sink1: black_box([esc])
+    _sink2: black_box([ok])

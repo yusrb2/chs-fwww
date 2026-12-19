@@ -9,6 +9,9 @@
 
 import "./log.chs"
 import "./session.chs"
+import "std/io"
+import "std/utf8"
+import "std/time"
 
 # -----------------------------------------------------------------------------
 # 1. Security: SQL Escaping, HTML Escaping, & URL Decoding
@@ -18,6 +21,7 @@ import "./session.chs"
 # Prevents user input from forging column or row boundaries in structured DB output.
 # @param  raw  TEXT  Untrusted input string.
 # @return TEXT Sanitized string with control separators removed.
+# @pure
 task strip_record_seps(raw: TEXT) -> TEXT:
     no_us: replace "\x1f" with "" in [raw]
     return replace "\x1e" with "" in [no_us]
@@ -28,6 +32,7 @@ task strip_record_seps(raw: TEXT) -> TEXT:
 # @return TEXT SQL-escaped string safe for single-quoted literals.
 # @example
 # safe_name: call sql_escape("O'Reilly")
+# @pure
 task sql_escape(raw: TEXT) -> TEXT:
     no_cr: replace "\r" with "" in [raw]
     clean: call strip_record_seps([no_cr])
@@ -39,6 +44,7 @@ task sql_escape(raw: TEXT) -> TEXT:
 # @return TEXT HTML-entity encoded string safe inside HTML text and attributes.
 # @example
 # safe: call html_escape("<script>alert(1)</script>")
+# @pure
 task html_escape(raw: TEXT) -> TEXT:
     s1: replace "&" with "&amp;" in [raw]
     s2: replace "<" with "&lt;" in [s1]
@@ -50,6 +56,7 @@ task html_escape(raw: TEXT) -> TEXT:
 # Percent-literal `%25` is decoded last so doubly encoded sequences stay intact.
 # @param  raw  TEXT  URL-encoded form or query fragment.
 # @return TEXT Decoded UTF-8 text string.
+# @pure
 task url_decode(raw: TEXT) -> TEXT:
     no_nul: replace "%00" with "" in [raw]
     s_sp: replace "+" with " " in [no_nul]
@@ -96,6 +103,7 @@ task url_decode(raw: TEXT) -> TEXT:
 # Preserves any additional `=` characters appearing inside the value itself.
 # @param  pair  TEXT  Encoded `key=value` segment.
 # @return TEXT Extracted raw value or empty string if missing.
+# @pure
 task extract_kv_value(pair: TEXT) -> TEXT:
     parts: split [pair] by "="
     mut acc: ""
@@ -277,6 +285,7 @@ task connect_db() -> FLAG:
 # Separates SQL structure (`?`) from bound values to prevent SQL injection structurally.
 # @param  params  LIST<TEXT>  Positional parameter values bound to `?1`, `?2`, ...
 # @return TEXT SQL command initializing `temp.sqlite_parameters` before execution.
+# @pure
 task build_sqlite_bind_sql(params: LIST<TEXT>) -> TEXT:
     calc count of [params] -> [n]
     if [n] <= 0:
@@ -297,6 +306,7 @@ task build_sqlite_bind_sql(params: LIST<TEXT>) -> TEXT:
 # @param  raw_p             TEXT  Untrusted parameter string.
 # @param  escape_backslash  FLAG  Set `true` for MySQL default backslash rules.
 # @return TEXT Single-quoted escaped SQL literal.
+# @pure
 task format_sql_param(raw_p: TEXT, escape_backslash: FLAG) -> TEXT:
     esc_base: call sql_escape([raw_p])
     if [escape_backslash]:
@@ -309,6 +319,7 @@ task format_sql_param(raw_p: TEXT, escape_backslash: FLAG) -> TEXT:
 # @param  params            LIST<TEXT>  Ordered parameter values.
 # @param  escape_backslash  FLAG        Whether backslashes should be doubled.
 # @return TEXT Bound SQL command string.
+# @pure
 task bind_ordered_sql(sql: TEXT, params: LIST<TEXT>, escape_backslash: FLAG) -> TEXT:
     calc count of [params] -> [pcount]
     if [pcount] <= 0:
@@ -328,6 +339,7 @@ task bind_ordered_sql(sql: TEXT, params: LIST<TEXT>, escape_backslash: FLAG) -> 
 # Pack positional query parameters into a single ASCII `\x1f`-delimited string.
 # @param  params  LIST<TEXT>  Positional parameter values.
 # @return TEXT Unit-separated parameter payload.
+# @pure
 task pack_params_us(params: LIST<TEXT>) -> TEXT:
     mut packed: ""
     mut idx: 0
@@ -435,6 +447,7 @@ task db_query(sql: TEXT) -> LIST<TEXT>:
 # Split one structured row returned by `db_query_params` into column strings.
 # @param  record  TEXT  Single record entry from `db_query_params`.
 # @return LIST<TEXT> List of raw column values in SELECT order.
+# @pure
 task split_fields(record: TEXT) -> LIST<TEXT>:
     return split [record] by "\x1f"
 
@@ -527,6 +540,7 @@ task db_exec_tx(statements: LIST<TEXT>) -> FLAG:
 # Normalize a raw URI path by removing query strings and trailing non-root slashes.
 # @param  raw_path  TEXT  Raw CGI PATH_INFO or REQUEST_URI string.
 # @return TEXT Normalized canonical path starting with "/".
+# @pure
 task normalize_path(raw_path: TEXT) -> TEXT:
     no_q_parts: split [raw_path] by "?"
     get [no_q_parts][0] -> [path_only] or:
@@ -574,10 +588,110 @@ task resolve_uri_route(method: TEXT) -> TEXT:
 # @param  p_seg  TEXT  Segment from route pattern.
 # @param  a_seg  TEXT  Segment from active request path.
 # @return FLAG `true` when pattern segment matches the actual path segment.
+# @pure
 task route_seg_matches(p_seg: TEXT, a_seg: TEXT) -> FLAG:
     if [p_seg] starts with ":":
         return [a_seg] is not empty
     return [p_seg] is [a_seg]
+
+# Supported HTTP methods for exhaustive request validation.
+enum HttpMethod:
+    GET
+    POST
+    HEAD
+    PUT
+    DELETE
+    OPTIONS
+    OTHER
+
+# Parse an uppercase HTTP method string into an `HttpMethod` enum variant.
+# @param  raw  TEXT  HTTP method string (e.g. "GET", "POST").
+# @return HttpMethod Parsed method variant.
+# @pure
+task parse_http_method(raw: TEXT) -> HttpMethod:
+    upper_m: upper [raw]
+    m: trim [upper_m]
+    match [m]:
+        "GET" -> return HttpMethod.GET
+        "POST" -> return HttpMethod.POST
+        "HEAD" -> return HttpMethod.HEAD
+        "PUT" -> return HttpMethod.PUT
+        "DELETE" -> return HttpMethod.DELETE
+        "OPTIONS" -> return HttpMethod.OPTIONS
+        _ -> return HttpMethod.OTHER
+
+# Check whether an HTTP method is permitted by the application pipeline.
+# Uses exhaustive enum matching without a catch-all arm.
+# @param  m  HttpMethod  Parsed HTTP method.
+# @return FLAG `true` for supported methods.
+# @pure
+task method_is_allowed(m: HttpMethod) -> FLAG:
+    match [m]:
+        HttpMethod.GET -> return true
+        HttpMethod.POST -> return true
+        HttpMethod.HEAD -> return true
+        HttpMethod.PUT -> return false
+        HttpMethod.DELETE -> return false
+        HttpMethod.OPTIONS -> return true
+        HttpMethod.OTHER -> return false
+
+# Format an `HttpMethod` enum variant back into its canonical ASCII name.
+# @param  m  HttpMethod  Parsed HTTP method.
+# @return TEXT Uppercase method name.
+# @pure
+task method_name(m: HttpMethod) -> TEXT:
+    match [m]:
+        HttpMethod.GET -> return "GET"
+        HttpMethod.POST -> return "POST"
+        HttpMethod.HEAD -> return "HEAD"
+        HttpMethod.PUT -> return "PUT"
+        HttpMethod.DELETE -> return "DELETE"
+        HttpMethod.OPTIONS -> return "OPTIONS"
+        HttpMethod.OTHER -> return "OTHER"
+
+# Return the active HTTP method and normalized path (e.g. "GET /users") in one pass.
+# @return TEXT Route key formatted as "<METHOD> <path>".
+task parse_request_key() -> TEXT:
+    return call route()
+
+# Fast-path route matcher against a pre-parsed "<METHOD> <path>" key.
+# Checks exact string equality first before splitting dynamic `:id` segments.
+# @param  active_key  TEXT  Pre-parsed "<METHOD> <path>" key from `parse_request_key()`.
+# @param  pattern     TEXT  Route specification "<METHOD> <path_pattern>".
+# @return FLAG `true` when the key matches the static or dynamic route pattern.
+# @pure
+#[allow(W014)]
+task route_matches_key(active_key: TEXT, pattern: TEXT) -> FLAG:
+    if [active_key] is [pattern]:
+        return true
+    if not ([pattern] contains ":"):
+        return false
+    p_parts: split [pattern] by " "
+    a_parts: split [active_key] by " "
+    get [p_parts][0] -> [p_method] or:
+        return false
+    get [p_parts][1] -> [p_path] or:
+        return false
+    get [a_parts][0] -> [a_method] or:
+        return false
+    get [a_parts][1] -> [a_path] or:
+        return false
+    if [p_method] is not [a_method]:
+        return false
+    p_segs: split [p_path] by "/"
+    a_segs: split [a_path] by "/"
+    calc count of [p_segs] -> [p_len]
+    calc count of [a_segs] -> [a_len]
+    if [p_len] != [a_len]:
+        return false
+    mut idx: 0
+    each p_seg in [p_segs]:
+        get [a_segs][idx] -> [a_seg] or:
+            return false
+        if not (call route_seg_matches([p_seg], [a_seg])):
+            return false
+        idx += 1
+    return true
 
 # Match the active request against a static or dynamic route pattern (e.g. "GET /users/:id").
 # Supports named parameter placeholders prefixed with `:` without global `mut` state.
@@ -585,6 +699,7 @@ task route_seg_matches(p_seg: TEXT, a_seg: TEXT) -> FLAG:
 # @return FLAG `true` if HTTP method and every path segment match the active request.
 # @example
 # if call route_match("GET /users/:id"): ...
+#[allow(W014)]
 task route_match(pattern: TEXT) -> FLAG:
     active: call route()
     p_parts: split [pattern] by " "
@@ -619,6 +734,18 @@ task route_match(pattern: TEXT) -> FLAG:
         if not (call route_seg_matches([p_seg], [a_seg])):
             return false
     return true
+
+# Parse a positive integer string or return `fallback` on empty/non-positive input.
+# @param  s         TEXT    Raw input text.
+# @param  fallback  NUMBER  Default positive number when parsing fails.
+# @return NUMBER Parsed positive number or `fallback`.
+# @pure
+task parse_pos_num_or(s: TEXT, fallback: NUMBER) -> NUMBER:
+    to number [s] -> [n] or:
+        return [fallback]
+    if [n] > 0:
+        return [n]
+    return [fallback]
 
 # Extract a dynamic route parameter value from the active path given `pattern`.
 # Returns empty string when the pattern does not match or `name` is absent.
@@ -713,6 +840,7 @@ task read_stdin_stream() -> TEXT:
 # @param  encoded     TEXT  Raw form body or query string.
 # @param  target_key  TEXT  Field name to look up.
 # @return TEXT Decoded field value or empty string if absent.
+# @pure
 task find_urlencoded_field(encoded: TEXT, target_key: TEXT) -> TEXT:
     clean_src: trim [encoded]
     if [clean_src] is empty:
@@ -734,6 +862,7 @@ task find_urlencoded_field(encoded: TEXT, target_key: TEXT) -> TEXT:
 # @return TEXT Decoded field value or empty string if missing.
 # @example
 # name: call input_text([body], "name")
+# @pure
 task input_text(body: TEXT, key: TEXT) -> TEXT:
     return call find_urlencoded_field([body], [key])
 
@@ -760,12 +889,14 @@ task load_view(view_path: TEXT) -> TEXT:
 # @param  key         TEXT  Placeholder identifier without braces.
 # @param  value_html  TEXT  Escaped text or trusted HTML fragment to inject.
 # @return TEXT Updated HTML string.
+# @pure
 task tpl_replace(tpl: TEXT, key: TEXT, value_html: TEXT) -> TEXT:
     return replace "{{[key]}}" with [value_html] in [tpl]
 
 # Map a numeric HTTP status code to its standard CGI status reason string.
 # @param  code  NUMBER  HTTP status code (200, 201, 303, 400, 401, 403, 404, 405, 429, 500).
 # @return TEXT Formatted CGI status string (e.g. "429 Too Many Requests").
+# @pure
 task http_status_text(code: NUMBER) -> TEXT:
     match [code]:
         200 -> return "200 OK"
@@ -784,6 +915,7 @@ task http_status_text(code: NUMBER) -> TEXT:
 # Remove CR and LF characters from HTTP header values to prevent CRLF header injection.
 # @param  raw  TEXT  Header component string.
 # @return TEXT Single-line header-safe string.
+# @pure
 task sanitize_header_value(raw: TEXT) -> TEXT:
     no_cr: replace "\r" with "" in [raw]
     return replace "\n" with "" in [no_cr]
@@ -801,11 +933,17 @@ task client_ip() -> TEXT:
         return "127.0.0.1"
     return [trimmed]
 
+# Build the standard defense-in-depth HTTP security headers block as one string.
+# @return TEXT Multi-line HTTP security headers block.
+# @pure
+task security_headers_block() -> TEXT:
+    return "X-Content-Type-Options: nosniff\nX-Frame-Options: DENY\nReferrer-Policy: strict-origin-when-cross-origin\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:"
+
 # Emit standard defense-in-depth HTTP security headers exactly once before body separation.
 # @return void
 task emit_security_headers():
-    show "X-Content-Type-Options: nosniff"
-    show "X-Frame-Options: DENY"
+    block: call security_headers_block()
+    show "[block]"
     show "Referrer-Policy: strict-origin-when-cross-origin"
     show "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:"
 
@@ -878,6 +1016,31 @@ task request_id() -> TEXT:
         return "req-cgi"
     return "req-cgi-[pid_txt]"
 
+# Combine CGI headers and body into a single buffered response string.
+# @param  headers  TEXT  Newline-separated CGI header lines.
+# @param  body     TEXT  Response body payload (empty for 304/303).
+# @return TEXT Complete CGI HTTP response ready for single-flush output.
+# @pure
+task build_cgi_response(headers: TEXT, body: TEXT) -> TEXT:
+    if [body] is empty:
+        return "[headers]\n"
+    return "[headers]\n\n[body]"
+
+# Flush a complete buffered CGI response to stdout in a single `show` call.
+# @param  payload  TEXT  Complete response string from `build_cgi_response()`.
+# @return void
+task flush_response(payload: TEXT):
+    show [payload]
+
+# Stream a large response in explicit chunks after emitting the header block once.
+# @param  headers  TEXT        Newline-separated CGI header lines.
+# @param  chunks   LIST<TEXT>  Pre-chunked body segments (e.g. 8-16 KB each).
+# @return void
+task send_chunked_stream(headers: TEXT, chunks: LIST<TEXT>):
+    show "[headers]\n"
+    each chunk in [chunks]:
+        show [chunk]
+
 # Emit an HTTP `304 Not Modified` response without a message body.
 # @param  etag       TEXT  Strong quoted ETag header value.
 # @param  cc_policy  TEXT  Cache-Control policy string.
@@ -886,12 +1049,9 @@ task write_cgi_not_modified(etag: TEXT, cc_policy: TEXT):
     safe_etag: call sanitize_header_value([etag])
     cc_hdr: call cache_control([cc_policy])
     rid: call request_id()
-    show "Status: 304 Not Modified"
-    show "ETag: [safe_etag]"
-    show [cc_hdr]
-    show "X-Request-Id: [rid]"
-    call emit_security_headers()
-    show ""
+    sec: call security_headers_block()
+    hdrs: "Status: 304 Not Modified\nETag: [safe_etag]\n[cc_hdr]\nX-Request-Id: [rid]\n[sec]"
+    call flush_response(call build_cgi_response([hdrs], ""))
 
 # Emit an HTTP 303 See Other redirect response with session cookie and security headers.
 # Used by POST handlers following the PRG (Post-Redirect-Get) pattern.
@@ -904,13 +1064,9 @@ task redirect(location: TEXT):
     cookie_raw: call session_cookie_header()
     safe_cookie: call sanitize_header_value([cookie_raw])
     rid: call request_id()
-    show "Status: 303 See Other"
-    show "Location: [safe_loc]"
-    show "Cache-Control: no-store, private"
-    show "X-Request-Id: [rid]"
-    show [safe_cookie]
-    call emit_security_headers()
-    show ""
+    sec: call security_headers_block()
+    hdrs: "Status: 303 See Other\nLocation: [safe_loc]\nCache-Control: no-store, private\nX-Request-Id: [rid]\n[safe_cookie]\n[sec]"
+    call flush_response(call build_cgi_response([hdrs], ""))
 
 # Emit a JSON HTTP response with CGI headers, `no-store` cache policy, and security headers.
 # @param  status     NUMBER  HTTP status code (e.g. 200, 400, 401, 404).
@@ -923,14 +1079,9 @@ task render_json(status: NUMBER, json_body: TEXT):
     cookie_raw: call session_cookie_header()
     safe_cookie: call sanitize_header_value([cookie_raw])
     rid: call request_id()
-    show "Status: [status_line]"
-    show "Content-Type: application/json; charset=utf-8"
-    show "Cache-Control: no-store, private"
-    show "X-Request-Id: [rid]"
-    show [safe_cookie]
-    call emit_security_headers()
-    show ""
-    show [json_body]
+    sec: call security_headers_block()
+    hdrs: "Status: [status_line]\nContent-Type: application/json; charset=utf-8\nCache-Control: no-store, private\nX-Request-Id: [rid]\n[safe_cookie]\n[sec]"
+    call flush_response(call build_cgi_response([hdrs], [json_body]))
 
 # Emit a cacheable JSON HTTP response with `ETag` and `304 Not Modified` support.
 # @param  status     NUMBER  HTTP status code (typically 200).
@@ -945,14 +1096,9 @@ task render_json_cached(status: NUMBER, json_body: TEXT, cc_policy: TEXT):
     status_line: call http_status_text([status])
     cc_hdr: call cache_control([cc_policy])
     rid: call request_id()
-    show "Status: [status_line]"
-    show "Content-Type: application/json; charset=utf-8"
-    show "ETag: [etag]"
-    show [cc_hdr]
-    show "X-Request-Id: [rid]"
-    call emit_security_headers()
-    show ""
-    show [json_body]
+    sec: call security_headers_block()
+    hdrs: "Status: [status_line]\nContent-Type: application/json; charset=utf-8\nETag: [etag]\n[cc_hdr]\nX-Request-Id: [rid]\n[sec]"
+    call flush_response(call build_cgi_response([hdrs], [json_body]))
 
 # Emit standard CGI HTTP HTML headers with provided `cookie_hdr` and security headers.
 # Enforces `Cache-Control: no-store, private` so dynamic CSRF/flash pages are never cached.
@@ -964,14 +1110,9 @@ task write_cgi_response_with(status_code: NUMBER, html_body: TEXT, cookie_hdr: T
     status_line: call http_status_text([status_code])
     safe_cookie: call sanitize_header_value([cookie_hdr])
     rid: call request_id()
-    show "Status: [status_line]"
-    show "Content-Type: text/html; charset=utf-8"
-    show "Cache-Control: no-store, private"
-    show "X-Request-Id: [rid]"
-    show [safe_cookie]
-    call emit_security_headers()
-    show ""
-    show [html_body]
+    sec: call security_headers_block()
+    hdrs: "Status: [status_line]\nContent-Type: text/html; charset=utf-8\nCache-Control: no-store, private\nX-Request-Id: [rid]\n[safe_cookie]\n[sec]"
+    call flush_response(call build_cgi_response([hdrs], [html_body]))
 
 # Begin a lightweight Server-Sent Events (SSE) HTTP stream over non-blocking `epoll`.
 # Emits `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache`,
@@ -1121,6 +1262,7 @@ task error_view_path(status: NUMBER) -> TEXT:
 # Return user-safe neutral message for an HTTP error code.
 # @param  status  NUMBER  HTTP error status code.
 # @return TEXT Neutral user-facing message safe for production output.
+# @pure
 task error_public_message(status: NUMBER) -> TEXT:
     match [status]:
         403 -> return "Access denied. Your CSRF security token is invalid or expired."
@@ -1132,6 +1274,7 @@ task error_public_message(status: NUMBER) -> TEXT:
 # Map an HTTP error code to a concise browser `<title>` string.
 # @param  status  NUMBER  HTTP error status code.
 # @return TEXT Short error title.
+# @pure
 task error_page_title(status: NUMBER) -> TEXT:
     match [status]:
         403 -> return "403 Forbidden"
@@ -1197,3 +1340,83 @@ task render_cached_page(status: NUMBER, view_path: TEXT, title: TEXT, key: TEXT,
     call emit_security_headers()
     show ""
     show [full_page]
+
+# -----------------------------------------------------------------------------
+# 5. Modern Chant Idioms: Enums, Error Propagation, BufWriter, UTF-8, & Contracts
+# -----------------------------------------------------------------------------
+
+# Framework-level error domain for explicit Result<T, FwwwErr> propagation.
+#[derive(Debug, Eq, Clone)]
+enum FwwwErr:
+    IO_FAILED
+    INVALID_UTF8
+    BAD_REQUEST
+    NOT_FOUND
+    UNAUTHORIZED
+    INTERNAL_ERROR
+
+# Closed middleware dispatch set (zero vtable / dynamic dispatch overhead).
+#[derive(Debug, Eq, Clone)]
+enum MiddlewareKind:
+    SECURITY_HEADERS
+    CORS_PUBLIC
+    NO_CACHE
+    REQUEST_TRACE
+
+# Static contract for abstracting HTTP request sources in unit tests.
+contract RequestSource:
+    task read_method() -> TEXT
+    task read_path() -> TEXT
+
+# Validate that an incoming input slice is well-formed UTF-8.
+# @param  s  SLICE  Raw input slice.
+# @return Result<SLICE, FwwwErr> Validated slice or FwwwErr.INVALID_UTF8.
+# @pure
+task validate_utf8_input(s: SLICE) -> Result<SLICE, FwwwErr>:
+    if not (call utf8_is_valid([s])):
+        return Err(FwwwErr.INVALID_UTF8)
+    return Ok([s])
+
+# Safely sub-slice a UTF-8 string on codepoint boundaries using `std/utf8`.
+# @param  s      SLICE   Input UTF-8 slice.
+# @param  start  NUMBER  Start byte offset.
+# @param  end    NUMBER  End byte offset.
+# @return Result<SLICE, FwwwErr> Checked sub-slice or FwwwErr.INVALID_UTF8.
+# @pure
+task slice_utf8_input(s: SLICE, start: NUMBER, end: NUMBER) -> Result<SLICE, FwwwErr>:
+    sub: call utf8_slice_checked([s], [start], [end]).map_err(FwwwErr.INVALID_UTF8)?
+    return Ok([sub])
+
+# Emit a complete HTTP CGI response using stack-allocated `BufWriter` (`std/io`)
+# and return unused Arena pages to the OS via `arena_trim()`.
+# @param  status        NUMBER  HTTP status code.
+# @param  content_type  TEXT    Response MIME type.
+# @param  body          TEXT    Response payload.
+# @return Result<(), FwwwErr> Ok(()) or FwwwErr.IO_FAILED.
+task write_http_buf(status: NUMBER, content_type: TEXT, body: TEXT) -> Result<(), FwwwErr>:
+    status_line: call http_status_text([status])
+    rid: call request_id()
+    ts: call time_now_iso()
+    w: call io_stdout_writer()
+    defer call io_close([w])
+    _w1: call io_write_str([w], "Status: [status_line]\r\n").map_err(FwwwErr.IO_FAILED)?
+    _w2: call io_write_str([w], "Content-Type: [content_type]\r\n").map_err(FwwwErr.IO_FAILED)?
+    _w3: call io_write_str([w], "X-Request-Id: [rid]\r\n").map_err(FwwwErr.IO_FAILED)?
+    _w4: call io_write_str([w], "X-Timestamp: [ts]\r\n").map_err(FwwwErr.IO_FAILED)?
+    _w5: call io_write_str([w], "X-Content-Type-Options: nosniff\r\n").map_err(FwwwErr.IO_FAILED)?
+    _w6: call io_write_str([w], "\r\n").map_err(FwwwErr.IO_FAILED)?
+    _w7: call io_write_str([w], [body]).map_err(FwwwErr.IO_FAILED)?
+    _w8: call io_flush([w]).map_err(FwwwErr.IO_FAILED)?
+    call arena_trim()
+    return Ok(())
+
+# Exhaustive closed-enum middleware header builder (no fallback catch-all).
+# @param  kind  MiddlewareKind  Middleware variant to emit.
+# @return TEXT HTTP header lines.
+# @pure
+task apply_middleware(kind: MiddlewareKind) -> TEXT:
+    match [kind]:
+        MiddlewareKind.SECURITY_HEADERS -> return "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n"
+        MiddlewareKind.CORS_PUBLIC -> return "Access-Control-Allow-Origin: *\r\n"
+        MiddlewareKind.NO_CACHE -> return "Cache-Control: no-store, max-age=0\r\n"
+        MiddlewareKind.REQUEST_TRACE -> return "X-Powered-By: chs-fwww\r\n"
