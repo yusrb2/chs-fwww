@@ -3,6 +3,7 @@
 import "./lib/fwww.chs"
 import "./lib/prod.chs"
 import "./lib/v2.chs"
+import "./lib/v3.chs"
 import "./lib/auth.chs"
 import "./lib/log.chs"
 import "./lib/session.chs"
@@ -308,3 +309,61 @@ bench "v2: SSE event formatting":
     data: SLICE = black_box("{\"ok\":true}")
     out: call format_sse_event([ev], [id_s], [data])
     _sink: black_box([out])
+
+test "v3: cross-platform Poller backend selection & PollEvent":
+    assert call poller_backend_for_os("linux") is PollBackend.Epoll
+    assert call poller_backend_for_os("macos") is PollBackend.Kqueue
+    assert call poller_backend_for_os("windows") is PollBackend.WsaPoll
+    ev: TEXT = call poll_event_encode(7, PollInterest.ReadWrite)
+    assert [ev] contains "7"
+    assert call poll_event_fd([ev]).is_ok()
+
+test "v3: HTTP/2 preface, 9-byte frame header, and HPACK static table":
+    pref: SLICE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\nextra"
+    assert call h2_check_preface([pref]).is_ok()
+    assert not call h2_check_preface("GET / HTTP/1.1\r\n").is_ok()
+    enc_h: TEXT = call h2_encode_frame_header(16, H2FrameType.Settings, 0, 0)
+    assert [enc_h] == "0,0,16,4,0,0,0,0,0"
+    assert call h2_decode_frame_header(0, 0, 16, 4, 0, 0, 0, 0, 0).is_ok()
+    assert not call h2_decode_frame_header(0, 0, 1, 99, 0, 0, 0, 0, 0).is_ok()
+    assert call hpack_static_entry(2).is_ok()
+    assert not call hpack_static_entry(99).is_ok()
+
+test "v3: Accept-Encoding negotiation, pre-compressed sendfile, and min_bytes":
+    assert call parse_accept_encoding("gzip;q=0.5, br;q=0.9, zstd;q=1.0") is Encoding.Zstd
+    assert call parse_accept_encoding("gzip;q=0.8, br;q=0.4") is Encoding.Gzip
+    assert call parse_accept_encoding("") is Encoding.Identity
+    assert not call should_compress_body("text/html", 512, 1024, false)
+    assert call should_compress_body("application/json", 2048, 1024, false)
+    ch: call send_file_compressed_headers("app.js", "gzip, br", true, true, 100, "W/\"1\"")
+    assert ch.is_ok()
+
+test "v3: FanOut deadline & distributed RateLimiter / RESP2 protocol":
+    assert call fanout_plan_check(3, 16, 500).is_ok()
+    assert not call fanout_plan_check(32, 16, 500).is_ok()
+    assert call fanout_remaining_ms(1000, 1200, 500) is 300
+    assert call fanout_remaining_ms(1000, 1600, 500) is 0
+    assert call inmem_rate_limit(2, 5).is_ok()
+    assert not call inmem_rate_limit(5, 5).is_ok()
+    cmd_args: LIST<TEXT> = ["GET", "hello"]
+    assert call resp_encode_cmd([cmd_args]) == "*2\r\n$3\r\nGET\r\n$5\r\nhello\r\n"
+    assert call resp_decode_reply("+OK\r\n").is_ok()
+    assert call resp_decode_reply("$5\r\nhello\r\n").is_ok()
+    assert not call resp_decode_reply("-ERR bad\r\n").is_ok()
+    assert not call resp_decode_reply("$-1\r\n").is_ok()
+
+bench "v3: HTTP/2 frame header + HPACK static decode":
+    h: call h2_decode_frame_header(0, 0, 16, 1, 4, 0, 0, 0, 1)
+    e: call hpack_static_entry(2)
+    _s1: black_box([h])
+    _s2: black_box([e])
+
+bench "v3: parse_accept_encoding negotiation":
+    hdr: SLICE = black_box("gzip;q=0.5, br;q=0.9, zstd;q=1.0")
+    enc: call parse_accept_encoding([hdr])
+    _sink: black_box([enc])
+
+bench "v3: RESP2 bulk reply decode":
+    raw: SLICE = black_box("$5\r\nhello\r\n")
+    r: call resp_decode_reply([raw])
+    _sink: black_box([r])
