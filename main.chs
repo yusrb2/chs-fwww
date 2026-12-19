@@ -1,6 +1,7 @@
 # main.chs - CGI Entry Point, Route Dispatcher, & Built-in Unit Tests
 
 import "./lib/fwww.chs"
+import "./lib/prod.chs"
 import "./lib/auth.chs"
 import "./lib/log.chs"
 import "./lib/session.chs"
@@ -188,3 +189,71 @@ bench "html_escape and utf8_is_valid":
     ok: FLAG = call utf8_is_valid([s])
     _sink1: black_box([esc])
     _sink2: black_box([ok])
+
+test "prod: urlencoded, multipart, and 413 max_body_bytes":
+    assert call check_content_length_limit("1024", 2048).is_ok()
+    assert not call check_content_length_limit("4096", 2048).is_ok()
+    form_res: call parse_urlencoded_checked("name=Budi+Santoso&msg=Hi%21", 1024)
+    assert form_res.is_ok()
+    bad_pct: call parse_urlencoded_checked("name=%ZZ", 1024)
+    assert not bad_pct.is_ok()
+    mp_body: SLICE = "--b123\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--b123--\r\n"
+    mp_res: call parse_multipart_checked([mp_body], "multipart/form-data; boundary=b123", 1024)
+    assert mp_res.is_ok()
+
+test "prod: cookies, signed cookies, CSRF double-submit, and CORS":
+    cmap: MAP<TEXT, TEXT> = call parse_cookies_map("sid=abc; csrf=tok123")
+    get [cmap]["csrf"] or "" -> [ctok]
+    assert [ctok] == "tok123"
+    sc: TEXT = call format_set_cookie("sid", "abc", "/", 3600, true, true, SameSite.Lax)
+    assert [sc] contains "HttpOnly"
+    assert [sc] contains "SameSite=Lax"
+    signed: TEXT = call sign_cookie_value("my-secret", "user42")
+    assert call verify_signed_cookie("my-secret", [signed]).is_ok()
+    assert not call verify_signed_cookie("my-secret", "user42.00000000000000000000000000000000").is_ok()
+    assert call verify_csrf_double_submit("tok123", "tok123").is_ok()
+    assert not call verify_csrf_double_submit("tok123", "wrong").is_ok()
+    chdrs: TEXT = call cors_headers("https://app.test", "https://app.test", true)
+    assert [chdrs] contains "Access-Control-Allow-Methods"
+
+test "prod: dynamic router (:param), 404 vs 405 Allow, group, static ETag/304":
+    pr: call match_route_params("/users/:id/posts/:slug", "/users/42/posts/hello")
+    assert pr.is_ok()
+    routes: LIST<TEXT> = ["GET /users/:id", "POST /users"]
+    r_ok: call dispatch_404_or_405("GET", "/users/42", [routes])
+    assert r_ok.is_ok()
+    r_405: call dispatch_404_or_405("DELETE", "/users/42", [routes])
+    assert r_405.is_ok()
+    assert not call dispatch_404_or_405("GET", "/missing", [routes]).is_ok()
+    assert call group_route("/api/v1/", "/users/:id") == "/api/v1/users/:id"
+    assert not call serve_static_checked("../../etc/passwd", "", "x").is_ok()
+    st_ok: call serve_static_checked("app.css", "", "body{}")
+    assert st_ok.is_ok()
+
+test "prod: parameterized query, defer tx state, and content-aware errors":
+    mut ps: LIST<TEXT> = []
+    add call sql_param(SqlParamKind.Int, "42") to [ps]
+    add call sql_param(SqlParamKind.Text, "Budi") to [ps]
+    pq: TEXT = call build_param_query("SELECT * FROM users WHERE id=? AND name=?", [ps])
+    assert [pq] contains "int:42"
+    assert call tx_finalize_state(false) == "rolled_back"
+    assert call tx_finalize_state(true) == "committed"
+    rid: TEXT = call resolve_request_id("req-abc-123", 1)
+    assert [rid] == "req-abc-123"
+    j_err: TEXT = call format_content_aware_error(FwwwErr.NOT_FOUND, "application/json", [rid], false, "secret sql")
+    assert [j_err] contains "\"status\":404"
+    assert not ([j_err] contains "secret sql")
+    h_err: TEXT = call format_content_aware_error(FwwwErr.BAD_REQUEST, "text/html", [rid], false, "<script>")
+    assert [h_err] contains "<!doctype html>"
+    assert not ([h_err] contains "<script>")
+
+bench "prod: dynamic router match_route_params":
+    p: SLICE = black_box("/users/:id/posts/:slug")
+    a: SLICE = black_box("/users/42/posts/hello-world")
+    r: call match_route_params([p], [a])
+    _sink: black_box([r])
+
+bench "prod: decode_url_component zero-copy fast path":
+    s: SLICE = black_box("plain_ascii_field_value_12345")
+    r: call decode_url_component([s])
+    _sink: black_box([r])

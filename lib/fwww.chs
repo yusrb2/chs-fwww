@@ -1354,6 +1354,10 @@ enum FwwwErr:
     NOT_FOUND
     UNAUTHORIZED
     INTERNAL_ERROR
+    PAYLOAD_TOO_LARGE
+    FORBIDDEN
+    METHOD_NOT_ALLOWED
+    DB_TX_ERROR
 
 # Closed middleware dispatch set (zero vtable / dynamic dispatch overhead).
 #[derive(Debug, Eq, Clone)]
